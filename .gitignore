@@ -1,0 +1,36 @@
+# Model dosyalari (cok buyuk)
+models/*.gguf
+
+# llama.cpp build
+llama.cpp/
+
+# Python virtual environment
+venv/
+
+# Log dosyalari
+*.log
+
+# PID dosyalari
+*.pid
+
+# State (opsiyonel - resume icin tutulabilir)
+# state/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Temp
+*.tmp
+*.temp
