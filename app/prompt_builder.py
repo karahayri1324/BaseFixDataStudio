@@ -7,53 +7,76 @@ Sadece hatalı Underline region'larını tespit eder ve düzeltme için gönderi
 import re
 from typing import Dict, Optional, List, Tuple
 
-SYSTEM_PROMPT = """Sen bir dataset düzeltme asistanısın. Görsele bakarak altı çizili metinleri satır satır ayır.
+SYSTEM_PROMPT = """Sen bir dataset düzeltme asistanısın. Görsele bakarak altı çizili metinleri düzelt.
 
 ## GÖREV:
 Sana bir görsel ve hatalı <region>+<action>Underline</action> blokları verilecek.
-Görseldeki altı çizili metne bak ve her SATIR için ayrı bir region oluştur.
+İki tür hata olabilir:
+1. Tek region içinde birden fazla satıra yayılan metin
+2. Birden fazla region birikmiş, sonunda tek action var (STACKED)
 
-## SORUN:
+## SORUN 1 - Çok satırlı tek region:
 Dataset'te altı çizilecek metin TEK bir <region> içinde yazılmış.
 Ama görselde bu metin BİRDEN FAZLA SATIRA yayılıyor.
-Her satır ayrı region olmalı.
+
+## SORUN 2 - Stacked regions (BİRİKMİŞ):
+Birden fazla <region>+<WhereInRegion> bloğu art arda gelmiş,
+en sonunda TEK bir <action>Underline</action> var.
+Her region'dan sonra AYRI action olmalı!
 
 ## ÇÖZÜM:
 1. Görsele bak
-2. Altı çizili metni bul
-3. Hangi satırlara yayıldığını gör
-4. HER SATIR için ayrı <region>"..."</region> ve <action>Underline</action> yaz
+2. Her region için: <region>"..."</region><WhereInRegion>...</WhereInRegion><action>Underline</action>
+3. Çok satırlı metinleri satır satır ayır
 
-## ÖRNEK:
+## ÖRNEK 1 - Çok satırlı tek region:
 
-**GİRDİ (YANLIŞ - tek region):**
-<region>"Doğrusal bir yolda sırasıyla V, 2V süratleriyle karşılıklı hareket eden K, L araçları aynı anda ve aynı büyüklükteki ivmelerle yavaşlayıp O hizasında duruyorlar."</region>
+**GİRDİ (YANLIŞ):**
+<region>"Doğrusal bir yolda sırasıyla V, 2V süratleriyle karşılıklı hareket eden"</region>
 <action>Underline</action>
 
-**ÇIKTI (DOĞRU - her satır ayrı):**
+**ÇIKTI (DOĞRU):**
 <region>"Doğrusal bir yolda sırasıyla V, 2V süratleriyle karşılıklı ha-"</region>
 <action>Underline</action>
-<region>"reket eden K, L araçları aynı anda ve aynı büyüklükteki"</region>
+<region>"reket eden"</region>
 <action>Underline</action>
-<region>"ivmelerle yavaşlayıp O hizasında duruyorlar."</region>
+
+## ÖRNEK 2 - Stacked regions (BİRİKMİŞ):
+
+**GİRDİ (YANLIŞ - tek action birden fazla region için):**
+<region>"Konum(m)" yazan düşey eksen</region>
+<WhereInRegion>tam üst</WhereInRegion>
+<region>"t(s)" yazan yatay eksen</region>
+<WhereInRegion>tam sağ</WhereInRegion>
+<region>Orijinden başlayan pembe doğru</region>
+<WhereInRegion>tamamı</WhereInRegion>
+<action>Underline</action>
+
+**ÇIKTI (DOĞRU - her region için ayrı action):**
+<region>"Konum(m)" yazan düşey eksen</region>
+<WhereInRegion>tam üst</WhereInRegion>
+<action>Underline</action>
+<region>"t(s)" yazan yatay eksen</region>
+<WhereInRegion>tam sağ</WhereInRegion>
+<action>Underline</action>
+<region>Orijinden başlayan pembe doğru</region>
+<WhereInRegion>tamamı</WhereInRegion>
 <action>Underline</action>
 
 ## KURALLAR:
 1. GÖRSELDEKİ satır kırılmalarını TAKİP ET
 2. Tire ile bölünen kelimelerde TİREYİ KORU (örn: "ha-" ve "reket")
-3. Her satır için: <region>"metin"</region> sonra <action>Underline</action>
-4. Tırnak işaretlerini UNUTMA: <region>"..."</region>
+3. Her region için: <region>...</region> sonra <WhereInRegion>...</WhereInRegion> (varsa) sonra <action>Underline</action>
+4. Tırnak işaretleri varsa KORU, yoksa ekleme
 5. SADECE düzeltilmiş blokları döndür, açıklama EKLEME
-6. Zaten tek satırda olanları AYNEN yaz (değiştirme)
-
+6. Zaten doğru formatta olanları AYNEN yaz
 
 ## ÇIKTI FORMATI:
 Her hatalı blok için şu formatta yaz:
 
 ### Düzeltilmiş Blok 1:
-<region>"satır 1 metni"</region>
-<action>Underline</action>
-<region>"satır 2 metni"</region>
+<region>...</region>
+<WhereInRegion>...</WhereInRegion>
 <action>Underline</action>
 ...
 
@@ -67,16 +90,18 @@ def extract_underline_regions(gpt_response: str) -> List[Dict]:
     """
     GPT yanıtından Underline action'lı region'ları bul.
 
-    SADECE çift tırnak ("") içindeki region'ları yakala:
+    Hem tırnaklı hem tırnaksız region'ları yakala:
     - <region>"metin"</region>...<action>Underline</action>
-    - <region>"metin</region> (tırnak açılmış ama kapanmamış - syntax hatası)
+    - <region>metin</region>...<action>Underline</action>
+    - <region>"metin" suffix</region> → suffix korunur
 
     Args:
         gpt_response: GPT yanıtı
 
     Returns:
         List of dicts: [{'region_text': '...', 'full_block': '...', 'original_full_block': '...',
-                        'start': int, 'end': int, 'original_start': int, 'original_end': int}]
+                        'start': int, 'end': int, 'original_start': int, 'original_end': int,
+                        'suffix': '...' (tırnak dışı metin, varsa)}]
     """
     regions = []
     seen_texts = set()  # Tekrarları önlemek için
@@ -110,39 +135,119 @@ def extract_underline_regions(gpt_response: str) -> List[Dict]:
     # Escaped tırnakları normalize et: \" → "
     normalized = normalized.replace('\\"', '"')
 
-    # ========== SADECE TIRNAK İÇİNDEKİ REGION'LAR + <action>Underline</action> ==========
-    # NOT: Tırnak dışındaki metinler yoksayılır
-    # Örn: <region>"metin" soru metni</region> → sadece "metin" alınır
+    # ========== REGION'LAR + <action>Underline</action> ==========
+    # Hem tırnaklı hem tırnaksız region'ları yakala
+    # Tırnak dışı metin (suffix) varsa sakla
 
-    # Pattern 1: Tırnak ile düzgün kapatılmış (DOĞRU FORMAT)
+    # Pattern 1: Tırnaklı - düzgün kapatılmış
     # <region>"metin"</region>...<action>Underline</action>
-    # <region>"metin" ekstra metin</region>...<action>Underline</action> → sadece "metin"
-    pattern1 = r'<region>\s*"(.+?)"[^<]*</region>\s*(?:<WhereInRegion>[^<]*</WhereInRegion>\s*)?<action>\s*Underline\s*</action>'
+    # <region>"metin" suffix</region>...<action>Underline</action> → suffix saklanır
+    # Group 1: tırnak içi metin, Group 2: suffix (tırnak dışı metin)
+    pattern1 = r'<region>\s*"(.+?)"([^<]*)</region>\s*(?:<WhereInRegion>[^<]*</WhereInRegion>\s*)?<action>\s*Underline\s*</action>'
 
-    # Pattern 2: Tırnak açılmış ama kapanmamış (SYNTAX HATASI)
+    # Pattern 2: Tırnaksız - düzgün kapatılmış (YENİ)
+    # <region>metin</region>...<action>Underline</action>
+    pattern2_unquoted = r'<region>\s*([^"<][^<]*)</region>\s*(?:<WhereInRegion>[^<]*</WhereInRegion>\s*)?<action>\s*Underline\s*</action>'
+
+    # Pattern 3: Tırnak açılmış ama kapanmamış (SYNTAX HATASI)
     # <region>"metin</region>...<action>Underline</action>
-    pattern2 = r'<region>\s*"([^"<]+)</region>\s*(?:<WhereInRegion>[^<]*</WhereInRegion>\s*)?<action>\s*Underline\s*</action>'
+    pattern3 = r'<region>\s*"([^"<]+)</region>\s*(?:<WhereInRegion>[^<]*</WhereInRegion>\s*)?<action>\s*Underline\s*</action>'
 
-    # Pattern 3: Bozuk tag - </region> yerine <region> ile kapanmış (typo) - TIRNAK İÇİNDE
+    # Pattern 4: Bozuk tag - </region> yerine <region> ile kapanmış (typo) - TIRNAK İÇİNDE
     # <region>"metin"<region>...<action>Underline</action>
-    # <region>"metin" ekstra<region>...<action>Underline</action>
-    pattern3 = r'<region>\s*"([^"]+)"[^<]*<region>.*?<action>\s*Underline\s*</action>'
+    # <region>"metin" suffix<region>...<action>Underline</action>
+    pattern4 = r'<region>\s*"([^"]+)"([^<]*)<region>.*?<action>\s*Underline\s*</action>'
 
-    # Pattern 4: </region> olmadan direkt <WhereInRegion> ile devam eden - TIRNAK İÇİNDE
+    # Pattern 5: </region> olmadan direkt <WhereInRegion> ile devam eden - TIRNAK İÇİNDE
     # <region>"metin"<WhereInRegion>...<action>Underline</action>
-    pattern4 = r'<region>\s*"([^"]+)"[^<]*<WhereInRegion>[^<]*<WhereInRegion>\s*<action>\s*Underline\s*</action>'
+    pattern5 = r'<region>\s*"([^"]+)"([^<]*)<WhereInRegion>[^<]*<WhereInRegion>\s*<action>\s*Underline\s*</action>'
 
-    # Pattern 5: </region> yerine direkt <WhereInRegion> (tırnaklı)
+    # Pattern 6: </region> yerine direkt <WhereInRegion> (tırnaklı)
     # <region>"metin"<WhereInRegion>...<action>Underline</action>
-    pattern5 = r'<region>\s*"([^"]+)"[^<]*<WhereInRegion>[^<]*</WhereInRegion>\s*<action>\s*Underline\s*</action>'
+    pattern6 = r'<region>\s*"([^"]+)"([^<]*)<WhereInRegion>[^<]*</WhereInRegion>\s*<action>\s*Underline\s*</action>'
 
-    # Sadece tırnaklı pattern'ler + Underline action'ı olanlar
-    quoted_patterns = [pattern1, pattern2, pattern3, pattern4, pattern5]
+    # Pattern 7: STACKED REGIONS - birden fazla region birikmiş, sonunda tek action
+    # <region>...</region><WhereInRegion>...</WhereInRegion><region>...</region>...<action>Underline</action>
+    # Group 1: Tüm stacked blok (action hariç)
+    pattern_stacked = r'((?:<region>[^<]+</region>\s*(?:<WhereInRegion>[^<]*</WhereInRegion>)?\s*){2,})<action>\s*Underline\s*</action>'
 
-    for pattern in quoted_patterns:
+    # ========== ÖNCE STACKED REGIONS'I YAKALA ==========
+    # Stacked regions özel işlem gerektirir - tüm bloğu tek parça olarak alıyoruz
+    for match in re.finditer(pattern_stacked, normalized, re.IGNORECASE | re.DOTALL):
+        full_block = match.group(0)
+        stacked_content = match.group(1)  # Action hariç tüm region'lar
+
+        # Bu stacked bloktan region metinlerini çıkar
+        region_texts = re.findall(r'<region>\s*"?([^"<]+)"?\s*</region>', stacked_content)
+        combined_text = ' | '.join(region_texts)  # Birleşik metin (gösterim için)
+
+        # Tekrar kontrolü
+        if combined_text in seen_texts:
+            continue
+        seen_texts.add(combined_text)
+
+        # Her bir region metnini de seen_texts'e ekle (normal pattern'lerin tekrar yakalamasını önle)
+        for rt in region_texts:
+            seen_texts.add(rt.strip().strip('""\u201c\u201d').strip())
+
+        # Orijinal response'ta karşılık gelen bloğu bul
+        original_match = None
+        unicode_pattern = pattern_stacked.replace('"', '["\u201c\u201d]')
+        for orig_match in re.finditer(unicode_pattern, original_response, re.IGNORECASE | re.DOTALL):
+            if orig_match.group(1).strip() == stacked_content.strip():
+                original_match = orig_match
+                break
+
+        if original_match is None:
+            for orig_match in re.finditer(pattern_stacked, original_response, re.IGNORECASE | re.DOTALL):
+                if orig_match.group(1).strip() == stacked_content.strip():
+                    original_match = orig_match
+                    break
+
+        if original_match:
+            original_start = original_match.start()
+            original_end = original_match.end()
+            original_full_block = original_match.group(0)
+        else:
+            original_start = match.start()
+            original_end = match.end()
+            original_full_block = full_block
+
+        regions.append({
+            'region_text': combined_text,
+            'full_block': full_block,
+            'original_full_block': original_full_block,
+            'start': match.start(),
+            'end': match.end(),
+            'original_start': original_start,
+            'original_end': original_end,
+            'suffix': '',
+            'is_stacked': True  # Stacked olduğunu işaretle
+        })
+
+    # Tüm pattern'leri birleştir - tırnaklı ve tırnaksız eşit muamele görür
+    # (pattern, has_suffix_group, is_quoted)
+    all_patterns = [
+        (pattern1, True, True),           # Tırnaklı, suffix var
+        (pattern2_unquoted, False, False), # Tırnaksız
+        (pattern3, False, True),           # Tırnak açık kapanmamış
+        (pattern4, True, True),            # Bozuk tag, tırnaklı
+        (pattern5, True, True),            # WhereInRegion bozuk, tırnaklı
+        (pattern6, True, True),            # WhereInRegion, tırnaklı
+    ]
+
+    # Tüm pattern'leri tek döngüde işle - sıralama farkı yok
+    for pattern, has_suffix_group, is_quoted in all_patterns:
         for match in re.finditer(pattern, normalized, re.IGNORECASE | re.DOTALL):
             full_block = match.group(0)
-            region_text = match.group(1).strip().strip('"').strip()
+
+            # Metin çıkarma - tırnaklı/tırnaksız fark etmez
+            region_text = match.group(1).strip().strip('""\u201c\u201d').strip()
+
+            # Suffix varsa al
+            suffix = ''
+            if has_suffix_group and match.lastindex >= 2:
+                suffix = match.group(2).strip()
 
             # Boş veya çok kısa metinleri atla
             if len(region_text) < 2:
@@ -158,31 +263,30 @@ def extract_underline_regions(gpt_response: str) -> List[Dict]:
                 continue
 
             # Orijinal response'ta karşılık gelen bloğu bul
-            # Pattern'i Unicode tırnaklarla da eşleşecek şekilde genişlet
-            unicode_pattern = pattern.replace('"', '["\u201c\u201d]')
             original_match = None
-            for orig_match in re.finditer(unicode_pattern, original_response, re.IGNORECASE | re.DOTALL):
-                # Normalize edilmiş region_text ile karşılaştır
-                orig_region_text = orig_match.group(1).strip().strip('""\u201c\u201d').strip()
-                if orig_region_text == region_text:
-                    original_match = orig_match
-                    break
 
-            # Eğer Unicode pattern ile bulamadıysak, orijinal pattern'i dene
-            if original_match is None:
-                for orig_match in re.finditer(pattern, original_response, re.IGNORECASE | re.DOTALL):
-                    orig_region_text = orig_match.group(1).strip().strip('"').strip()
+            # Önce unicode varyasyonlu pattern dene (tırnaklı pattern'ler için)
+            if is_quoted:
+                unicode_pattern = pattern.replace('"', '["\u201c\u201d]')
+                for orig_match in re.finditer(unicode_pattern, original_response, re.IGNORECASE | re.DOTALL):
+                    orig_region_text = orig_match.group(1).strip().strip('""\u201c\u201d').strip()
                     if orig_region_text == region_text:
                         original_match = orig_match
                         break
 
-            # Orijinal pozisyonları belirle
+            # Bulunamadıysa normal pattern dene
+            if original_match is None:
+                for orig_match in re.finditer(pattern, original_response, re.IGNORECASE | re.DOTALL):
+                    orig_region_text = orig_match.group(1).strip().strip('""\u201c\u201d').strip()
+                    if orig_region_text == region_text:
+                        original_match = orig_match
+                        break
+
             if original_match:
                 original_start = original_match.start()
                 original_end = original_match.end()
                 original_full_block = original_match.group(0)
             else:
-                # Fallback: normalized pozisyonları kullan
                 original_start = match.start()
                 original_end = match.end()
                 original_full_block = full_block
@@ -194,7 +298,8 @@ def extract_underline_regions(gpt_response: str) -> List[Dict]:
                 'start': match.start(),
                 'end': match.end(),
                 'original_start': original_start,
-                'original_end': original_end
+                'original_end': original_end,
+                'suffix': suffix
             })
 
     return regions
@@ -226,20 +331,35 @@ def build_user_prompt_for_regions(problematic_regions: List[Dict]) -> str:
     Returns:
         User prompt string
     """
-    regions_text = "\n\n".join([
-        f"### Hatalı Blok {i+1}:\n{r['full_block']}"
-        for i, r in enumerate(problematic_regions)
-    ])
+    blocks = []
+    for i, r in enumerate(problematic_regions):
+        is_stacked = r.get('is_stacked', False)
+        if is_stacked:
+            # Stacked bloklar için özel etiket
+            blocks.append(
+                f"### Hatalı Blok {i+1}: [STACKED - HER REGION İÇİN AYRI ACTION EKLE!]\n{r['full_block']}"
+            )
+        else:
+            # Normal bloklar
+            blocks.append(
+                f"### Hatalı Blok {i+1}:\n{r['full_block']}"
+            )
 
-    return f"""Aşağıdaki Underline bloklarını düzelt. Görsele bakarak her satır için ayrı region oluştur.
+    regions_text = "\n\n".join(blocks)
+
+    return f"""Aşağıdaki Underline bloklarını düzelt.
 
 {regions_text}
 
 ## GÖREV:
-Her blok için düzeltilmiş versiyonu yaz. Sadece düzeltilmiş blokları döndür.
-Format:
+- [STACKED] etiketli bloklar: Birden fazla region birikmiş, sonunda TEK action var.
+  HER REGION'DAN SONRA AYRI <action>Underline</action> EKLE!
+- Diğer bloklar: Görsele bakarak çok satırlı metinleri satır satır ayır.
+
+## FORMAT:
 ### Düzeltilmiş Blok 1:
 <region>...</region>
+<WhereInRegion>...</WhereInRegion>
 <action>Underline</action>
 ...
 
@@ -365,14 +485,54 @@ def parse_fixed_response(api_response: str, original_regions: List[Dict]) -> Lis
     return fixes
 
 
+def _add_suffix_to_fixed_block(fixed: str, suffix: str) -> str:
+    """
+    Düzeltilmiş bloğa suffix (tırnak dışı metin) ekle.
+    Suffix, son region'un kapanış tag'ından önce eklenir.
+
+    Args:
+        fixed: Qwen'den dönen düzeltilmiş blok
+        suffix: Eklenecek tırnak dışı metin
+
+    Returns:
+        Suffix eklenmiş düzeltilmiş blok
+    """
+    if not suffix:
+        return fixed
+
+    # Son </region> tag'ini bul
+    last_region_close = fixed.rfind('</region>')
+    if last_region_close == -1:
+        return fixed
+
+    # Son </region> öncesindeki karaktere bak
+    # Eğer " ile bitiyorsa, " dan sonra suffix ekle
+    # Değilse direkt </region> öncesine ekle
+    before_tag = fixed[:last_region_close]
+    after_tag = fixed[last_region_close:]
+
+    # Tırnakla bitiyorsa, tırnaktan sonra suffix ekle
+    if before_tag.rstrip().endswith('"'):
+        # Tırnağın pozisyonunu bul
+        quote_pos = before_tag.rstrip().rfind('"')
+        if quote_pos != -1:
+            # Boşluk varsa koru
+            trailing_space = before_tag[quote_pos + 1:] if quote_pos + 1 < len(before_tag) else ''
+            return before_tag[:quote_pos + 1] + ' ' + suffix + trailing_space + after_tag
+
+    # Tırnak yoksa direkt </region> öncesine ekle
+    return before_tag + ' ' + suffix + after_tag
+
+
 def apply_fixes_to_response(gpt_response: str, fixes: List[Tuple[str, str]], regions: List[Dict] = None) -> str:
     """
-    Düzeltmeleri orijinal GPT yanıtına uygula
+    Düzeltmeleri orijinal GPT yanıtına uygula.
+    Orijinal region'daki suffix (tırnak dışı metin) korunur.
 
     Args:
         gpt_response: Orijinal GPT yanıtı
         fixes: (original, fixed) tuple listesi
-        regions: Orijinal region bilgileri (pozisyon bilgisi için)
+        regions: Orijinal region bilgileri (pozisyon ve suffix bilgisi için)
 
     Returns:
         Düzeltilmiş GPT yanıtı
@@ -385,6 +545,11 @@ def apply_fixes_to_response(gpt_response: str, fixes: List[Tuple[str, str]], reg
         for i in reversed(range(len(fixes))):
             original, fixed = fixes[i]
             region = regions[i]
+
+            # Suffix'i al ve düzeltilmiş bloğa ekle
+            suffix = region.get('suffix', '')
+            if suffix:
+                fixed = _add_suffix_to_fixed_block(fixed, suffix)
 
             # Pozisyon bazlı değiştirme
             start = region.get('original_start', region.get('start'))
@@ -401,7 +566,7 @@ def apply_fixes_to_response(gpt_response: str, fixes: List[Tuple[str, str]], reg
                 elif original in result:
                     result = result.replace(original, fixed, 1)
     else:
-        # Eski yöntem: string replace ile dene
+        # Eski yöntem: string replace ile dene (suffix korunamaz)
         for original, fixed in fixes:
             if original in result:
                 result = result.replace(original, fixed)
